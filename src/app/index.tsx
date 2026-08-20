@@ -11,6 +11,9 @@ import {
   View,
 } from "react-native";
 
+import { buildings } from "../data/buildings";
+import { Building } from "../types/building";
+
 const OPEN_FREE_MAP_STYLE =
   "https://tiles.openfreemap.org/styles/liberty";
 
@@ -19,14 +22,9 @@ const TOWSON_CENTER: [number, number] = [
   39.3939,
 ];
 
-const COOK_LIBRARY: [number, number] = [
-  -76.6083,
-  39.3942,
-];
-
 export default function HomeScreen() {
-  const [showCookLibrary, setShowCookLibrary] =
-    useState(false);
+  const [selectedBuilding, setSelectedBuilding] =
+    useState<Building | null>(null);
 
   return (
     <View style={styles.container}>
@@ -41,39 +39,45 @@ export default function HomeScreen() {
           }}
         />
 
-      <ViewAnnotation
-  id="cook-library"
-  lngLat={COOK_LIBRARY}
-  anchor="bottom"
-  selected={showCookLibrary}
-  onPress={() => {
-    console.log("Cook Library pressed");
-    setShowCookLibrary(true);
-  }}
->
-  <View style={styles.marker}>
-    <Text style={styles.markerText}>CK</Text>
-    <View style={styles.markerPoint} />
-  </View>
-</ViewAnnotation>
+        {buildings.map((building) => (
+          <ViewAnnotation
+            id={building.id}
+            key={building.id}
+            lngLat={building.coordinate}
+            anchor="bottom"
+            selected={selectedBuilding?.id === building.id}
+            onPress={() => {
+              console.log(`${building.name} pressed`);
+              setSelectedBuilding(building);
+            }}
+          >
+            <View style={styles.marker}>
+              <Text style={styles.markerText}>
+                {building.abbreviation}
+              </Text>
+
+              <View style={styles.markerPoint} />
+            </View>
+          </ViewAnnotation>
+        ))}
       </Map>
 
-      {showCookLibrary && (
+      {selectedBuilding && (
         <View style={styles.buildingCard}>
           <View style={styles.cardHeader}>
             <View style={styles.headingContainer}>
               <Text style={styles.buildingName}>
-                Albert S. Cook Library
+                {selectedBuilding.name}
               </Text>
 
               <Text style={styles.category}>
-                Library • Study
+                {selectedBuilding.categories.join(" • ")}
               </Text>
             </View>
 
             <Pressable
               accessibilityLabel="Close building information"
-              onPress={() => setShowCookLibrary(false)}
+              onPress={() => setSelectedBuilding(null)}
               style={styles.closeButton}
             >
               <Text style={styles.closeText}>×</Text>
@@ -81,21 +85,35 @@ export default function HomeScreen() {
           </View>
 
           <Text style={styles.description}>
-            Towson University&apos;s main library, with
-            study spaces, computers, research services,
-            and academic resources.
+            {selectedBuilding.description}
           </Text>
 
-          <View style={styles.accessibilityBox}>
-            <Text style={styles.accessibilityText}>
-              Accessible entrance information available
+          <View
+            style={[
+              styles.accessibilityBox,
+              !selectedBuilding.accessible &&
+                styles.accessibilityUnavailableBox,
+            ]}
+          >
+            <Text
+              style={[
+                styles.accessibilityText,
+                !selectedBuilding.accessible &&
+                  styles.accessibilityUnavailableText,
+              ]}
+            >
+              {selectedBuilding.accessible
+                ? "Accessible entrance information available"
+                : "Accessibility information unavailable"}
             </Text>
           </View>
 
           <Pressable
-            onPress={() =>
-              console.log("Navigate to Cook Library")
-            }
+            onPress={() => {
+              console.log(
+                `Navigate to ${selectedBuilding.name}`
+              );
+            }}
             style={styles.navigateButton}
           >
             <Text style={styles.navigateText}>
@@ -112,13 +130,16 @@ const styles = StyleSheet.create({
   container: {
     flex: 1,
   },
+
   map: {
     flex: 1,
   },
+
   marker: {
     position: "relative",
     minWidth: 48,
     height: 48,
+    paddingHorizontal: 8,
     alignItems: "center",
     justifyContent: "center",
     borderWidth: 3,
@@ -127,11 +148,13 @@ const styles = StyleSheet.create({
     backgroundColor: "#FFB81C",
     elevation: 7,
   },
+
   markerText: {
     color: "#151F33",
     fontSize: 13,
     fontWeight: "900",
   },
+
   markerPoint: {
     position: "absolute",
     bottom: -7,
@@ -141,6 +164,7 @@ const styles = StyleSheet.create({
     transform: [{ rotate: "45deg" }],
     zIndex: -1,
   },
+
   buildingCard: {
     position: "absolute",
     right: 14,
@@ -149,26 +173,39 @@ const styles = StyleSheet.create({
     padding: 20,
     borderRadius: 24,
     backgroundColor: "#FFFFFF",
+    shadowColor: "#000000",
+    shadowOffset: {
+      width: 0,
+      height: -4,
+    },
+    shadowOpacity: 0.16,
+    shadowRadius: 14,
     elevation: 12,
   },
+
   cardHeader: {
     flexDirection: "row",
     alignItems: "flex-start",
   },
+
   headingContainer: {
     flex: 1,
+    paddingRight: 12,
   },
+
   buildingName: {
     color: "#151F33",
     fontSize: 21,
     fontWeight: "800",
   },
+
   category: {
     marginTop: 4,
     color: "#C88700",
     fontSize: 13,
     fontWeight: "700",
   },
+
   closeButton: {
     width: 36,
     height: 36,
@@ -177,28 +214,41 @@ const styles = StyleSheet.create({
     borderRadius: 18,
     backgroundColor: "#EDF2F7",
   },
+
   closeText: {
     color: "#151F33",
     fontSize: 25,
     lineHeight: 27,
   },
+
   description: {
     marginTop: 14,
     color: "#4A5568",
     fontSize: 14,
     lineHeight: 21,
   },
+
   accessibilityBox: {
     marginTop: 14,
     padding: 12,
     borderRadius: 12,
     backgroundColor: "#E8F5EE",
   },
+
   accessibilityText: {
     color: "#236B48",
     fontSize: 13,
     fontWeight: "600",
   },
+
+  accessibilityUnavailableBox: {
+    backgroundColor: "#FFF3E0",
+  },
+
+  accessibilityUnavailableText: {
+    color: "#9A5A00",
+  },
+
   navigateButton: {
     height: 50,
     alignItems: "center",
@@ -207,6 +257,7 @@ const styles = StyleSheet.create({
     borderRadius: 15,
     backgroundColor: "#FFB81C",
   },
+
   navigateText: {
     color: "#151F33",
     fontSize: 16,
