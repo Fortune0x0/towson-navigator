@@ -1,15 +1,18 @@
 import {
   Camera,
+  CameraRef,
   Map,
   ViewAnnotation,
 } from "@maplibre/maplibre-react-native";
-import { useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import {
   Pressable,
   StyleSheet,
   Text,
+  TextInput,
   View,
 } from "react-native";
+import { SafeAreaView } from "react-native-safe-area-context";
 
 import { buildings } from "../data/buildings";
 import { Building } from "../types/building";
@@ -23,8 +26,56 @@ const TOWSON_CENTER: [number, number] = [
 ];
 
 export default function HomeScreen() {
+  const cameraRef = useRef<CameraRef>(null);
+
   const [selectedBuilding, setSelectedBuilding] =
     useState<Building | null>(null);
+
+  const [searchQuery, setSearchQuery] = useState("");
+
+  const filteredBuildings = useMemo(() => {
+    const query = searchQuery.trim().toLowerCase();
+
+    if (!query) {
+      return [];
+    }
+
+    return buildings.filter((building) => {
+      const nameMatches = building.name
+        .toLowerCase()
+        .includes(query);
+
+      const abbreviationMatches = building.abbreviation
+        .toLowerCase()
+        .includes(query);
+
+      const categoryMatches = building.categories.some(
+        (category) =>
+          category.toLowerCase().includes(query)
+      );
+
+      return (
+        nameMatches ||
+        abbreviationMatches ||
+        categoryMatches
+      );
+    });
+  }, [searchQuery]);
+
+  function selectBuilding(building: Building) {
+    setSelectedBuilding(building);
+    setSearchQuery("");
+
+    cameraRef.current?.easeTo({
+      center: building.coordinate,
+      zoom: 17,
+      duration: 900,
+    });
+  }
+
+  function clearSearch() {
+    setSearchQuery("");
+  }
 
   return (
     <View style={styles.container}>
@@ -33,6 +84,7 @@ export default function HomeScreen() {
         style={styles.map}
       >
         <Camera
+          ref={cameraRef}
           initialViewState={{
             center: TOWSON_CENTER,
             zoom: 15.5,
@@ -46,24 +98,124 @@ export default function HomeScreen() {
             lngLat={building.coordinate}
             anchor="bottom"
             selected={selectedBuilding?.id === building.id}
-            onPress={() => {
-              console.log(`${building.name} pressed`);
-              setSelectedBuilding(building);
-            }}
+            onPress={() => selectBuilding(building)}
           >
-            <View style={styles.marker}>
-              <Text style={styles.markerText}>
+            <View
+              style={[
+                styles.marker,
+                selectedBuilding?.id === building.id &&
+                  styles.selectedMarker,
+              ]}
+            >
+              <Text
+                style={[
+                  styles.markerText,
+                  selectedBuilding?.id === building.id &&
+                    styles.selectedMarkerText,
+                ]}
+              >
                 {building.abbreviation}
               </Text>
 
-              <View style={styles.markerPoint} />
+              <View
+                style={[
+                  styles.markerPoint,
+                  selectedBuilding?.id === building.id &&
+                    styles.selectedMarkerPoint,
+                ]}
+              />
             </View>
           </ViewAnnotation>
         ))}
       </Map>
 
+      <SafeAreaView
+        pointerEvents="box-none"
+        style={styles.overlay}
+      >
+        <View style={styles.searchContainer}>
+          <Text style={styles.screenTitle}>
+            Explore Towson
+          </Text>
+
+          <View style={styles.searchInputContainer}>
+            <Text style={styles.searchIcon}>⌕</Text>
+
+            <TextInput
+              accessibilityLabel="Search campus buildings"
+              autoCapitalize="none"
+              autoCorrect={false}
+              onChangeText={setSearchQuery}
+              placeholder="Search buildings or services"
+              placeholderTextColor="#718096"
+              returnKeyType="search"
+              style={styles.searchInput}
+              value={searchQuery}
+            />
+
+            {searchQuery.length > 0 && (
+              <Pressable
+                accessibilityLabel="Clear search"
+                onPress={clearSearch}
+                style={styles.clearSearchButton}
+              >
+                <Text style={styles.clearSearchText}>
+                  ×
+                </Text>
+              </Pressable>
+            )}
+          </View>
+
+          {searchQuery.trim().length > 0 && (
+            <View style={styles.searchResults}>
+              {filteredBuildings.map((building) => (
+                <Pressable
+                  key={building.id}
+                  onPress={() => selectBuilding(building)}
+                  style={({ pressed }) => [
+                    styles.searchResult,
+                    pressed && styles.pressedSearchResult,
+                  ]}
+                >
+                  <View style={styles.resultBadge}>
+                    <Text style={styles.resultBadgeText}>
+                      {building.abbreviation}
+                    </Text>
+                  </View>
+
+                  <View style={styles.resultInformation}>
+                    <Text style={styles.resultName}>
+                      {building.name}
+                    </Text>
+
+                    <Text style={styles.resultCategories}>
+                      {building.categories.join(" • ")}
+                    </Text>
+                  </View>
+                </Pressable>
+              ))}
+
+              {filteredBuildings.length === 0 && (
+                <View style={styles.noResultsContainer}>
+                  <Text style={styles.noResultsTitle}>
+                    No buildings found
+                  </Text>
+
+                  <Text style={styles.noResultsText}>
+                    Try a building name, abbreviation, or
+                    category.
+                  </Text>
+                </View>
+              )}
+            </View>
+          )}
+        </View>
+      </SafeAreaView>
+
       {selectedBuilding && (
         <View style={styles.buildingCard}>
+          <View style={styles.cardHandle} />
+
           <View style={styles.cardHeader}>
             <View style={styles.headingContainer}>
               <Text style={styles.buildingName}>
@@ -114,7 +266,10 @@ export default function HomeScreen() {
                 `Navigate to ${selectedBuilding.name}`
               );
             }}
-            style={styles.navigateButton}
+            style={({ pressed }) => [
+              styles.navigateButton,
+              pressed && styles.pressedNavigateButton,
+            ]}
           >
             <Text style={styles.navigateText}>
               Navigate here
@@ -135,6 +290,146 @@ const styles = StyleSheet.create({
     flex: 1,
   },
 
+  overlay: {
+    ...StyleSheet.absoluteFill,
+  },
+
+  searchContainer: {
+    marginHorizontal: 16,
+    marginTop: 8,
+  },
+
+  screenTitle: {
+    marginBottom: 10,
+    color: "#151F33",
+    fontSize: 28,
+    fontWeight: "800",
+  },
+
+  searchInputContainer: {
+    height: 54,
+    flexDirection: "row",
+    alignItems: "center",
+    paddingHorizontal: 14,
+    borderRadius: 17,
+    backgroundColor: "#FFFFFF",
+    shadowColor: "#000000",
+    shadowOffset: {
+      width: 0,
+      height: 4,
+    },
+    shadowOpacity: 0.14,
+    shadowRadius: 10,
+    elevation: 6,
+  },
+
+  searchIcon: {
+    marginRight: 9,
+    color: "#4A5568",
+    fontSize: 24,
+    fontWeight: "600",
+  },
+
+  searchInput: {
+    flex: 1,
+    height: "100%",
+    color: "#151F33",
+    fontSize: 16,
+  },
+
+  clearSearchButton: {
+    width: 34,
+    height: 34,
+    alignItems: "center",
+    justifyContent: "center",
+    borderRadius: 17,
+    backgroundColor: "#EDF2F7",
+  },
+
+  clearSearchText: {
+    color: "#4A5568",
+    fontSize: 23,
+    lineHeight: 25,
+  },
+
+  searchResults: {
+    maxHeight: 300,
+    marginTop: 8,
+    padding: 8,
+    borderRadius: 17,
+    backgroundColor: "#FFFFFF",
+    shadowColor: "#000000",
+    shadowOffset: {
+      width: 0,
+      height: 4,
+    },
+    shadowOpacity: 0.14,
+    shadowRadius: 10,
+    elevation: 6,
+  },
+
+  searchResult: {
+    flexDirection: "row",
+    alignItems: "center",
+    padding: 10,
+    borderRadius: 13,
+  },
+
+  pressedSearchResult: {
+    backgroundColor: "#F7FAFC",
+  },
+
+  resultBadge: {
+    minWidth: 44,
+    height: 44,
+    paddingHorizontal: 7,
+    alignItems: "center",
+    justifyContent: "center",
+    borderRadius: 13,
+    backgroundColor: "#FFF1CC",
+  },
+
+  resultBadgeText: {
+    color: "#151F33",
+    fontSize: 12,
+    fontWeight: "900",
+  },
+
+  resultInformation: {
+    flex: 1,
+    marginLeft: 12,
+  },
+
+  resultName: {
+    color: "#151F33",
+    fontSize: 15,
+    fontWeight: "700",
+  },
+
+  resultCategories: {
+    marginTop: 3,
+    color: "#718096",
+    fontSize: 13,
+  },
+
+  noResultsContainer: {
+    padding: 18,
+    alignItems: "center",
+  },
+
+  noResultsTitle: {
+    color: "#151F33",
+    fontSize: 15,
+    fontWeight: "700",
+  },
+
+  noResultsText: {
+    marginTop: 5,
+    color: "#718096",
+    fontSize: 13,
+    textAlign: "center",
+  },
+
   marker: {
     position: "relative",
     minWidth: 48,
@@ -149,10 +444,19 @@ const styles = StyleSheet.create({
     elevation: 7,
   },
 
+  selectedMarker: {
+    backgroundColor: "#151F33",
+    transform: [{ scale: 1.12 }],
+  },
+
   markerText: {
     color: "#151F33",
     fontSize: 13,
     fontWeight: "900",
+  },
+
+  selectedMarkerText: {
+    color: "#FFFFFF",
   },
 
   markerPoint: {
@@ -163,6 +467,10 @@ const styles = StyleSheet.create({
     backgroundColor: "#FFB81C",
     transform: [{ rotate: "45deg" }],
     zIndex: -1,
+  },
+
+  selectedMarkerPoint: {
+    backgroundColor: "#151F33",
   },
 
   buildingCard: {
@@ -181,6 +489,15 @@ const styles = StyleSheet.create({
     shadowOpacity: 0.16,
     shadowRadius: 14,
     elevation: 12,
+  },
+
+  cardHandle: {
+    alignSelf: "center",
+    width: 44,
+    height: 5,
+    marginBottom: 16,
+    borderRadius: 3,
+    backgroundColor: "#CBD5E0",
   },
 
   cardHeader: {
@@ -256,6 +573,10 @@ const styles = StyleSheet.create({
     marginTop: 16,
     borderRadius: 15,
     backgroundColor: "#FFB81C",
+  },
+
+  pressedNavigateButton: {
+    backgroundColor: "#E5A400",
   },
 
   navigateText: {
