@@ -1,11 +1,14 @@
 import {
   Camera,
-  CameraRef,
   Map,
   ViewAnnotation,
+  type CameraRef,
 } from "@maplibre/maplibre-react-native";
+import * as Location from "expo-location";
 import { useMemo, useRef, useState } from "react";
 import {
+  ActivityIndicator,
+  Alert,
   Pressable,
   StyleSheet,
   Text,
@@ -15,12 +18,15 @@ import {
 import { SafeAreaView } from "react-native-safe-area-context";
 
 import { buildings } from "../data/buildings";
-import { Building } from "../types/building";
+import {
+  Building,
+  Coordinate,
+} from "../types/building";
 
 const OPEN_FREE_MAP_STYLE =
   "https://tiles.openfreemap.org/styles/liberty";
 
-const TOWSON_CENTER: [number, number] = [
+const TOWSON_CENTER: Coordinate = [
   -76.6107,
   39.3939,
 ];
@@ -32,6 +38,12 @@ export default function HomeScreen() {
     useState<Building | null>(null);
 
   const [searchQuery, setSearchQuery] = useState("");
+
+  const [userCoordinate, setUserCoordinate] =
+    useState<Coordinate | null>(null);
+
+  const [isLocating, setIsLocating] =
+    useState(false);
 
   const filteredBuildings = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
@@ -75,6 +87,56 @@ export default function HomeScreen() {
 
   function clearSearch() {
     setSearchQuery("");
+  }
+
+  async function moveToUserLocation() {
+    try {
+      setIsLocating(true);
+
+      const permission =
+        await Location.requestForegroundPermissionsAsync();
+
+      if (permission.status !== "granted") {
+        Alert.alert(
+          "Location permission required",
+          "Allow location access to display your position on the campus map."
+        );
+
+        return;
+      }
+
+      const location =
+        await Location.getCurrentPositionAsync({
+          accuracy: Location.Accuracy.High,
+        });
+
+      const coordinate: Coordinate = [
+        location.coords.longitude,
+        location.coords.latitude,
+      ];
+
+      setUserCoordinate(coordinate);
+      setSelectedBuilding(null);
+      setSearchQuery("");
+
+      cameraRef.current?.easeTo({
+        center: coordinate,
+        zoom: 17,
+        duration: 900,
+      });
+    } catch (error) {
+      console.error(
+        "Unable to determine location:",
+        error
+      );
+
+      Alert.alert(
+        "Unable to find your location",
+        "Make sure location services are enabled and try again."
+      );
+    } finally {
+      setIsLocating(false);
+    }
   }
 
   return (
@@ -127,6 +189,18 @@ export default function HomeScreen() {
             </View>
           </ViewAnnotation>
         ))}
+
+        {userCoordinate && (
+          <ViewAnnotation
+            id="current-user-location"
+            lngLat={userCoordinate}
+            anchor="center"
+          >
+            <View style={styles.userLocationOuter}>
+              <View style={styles.userLocationInner} />
+            </View>
+          </ViewAnnotation>
+        )}
       </Map>
 
       <SafeAreaView
@@ -211,6 +285,28 @@ export default function HomeScreen() {
           )}
         </View>
       </SafeAreaView>
+
+      <Pressable
+        accessibilityLabel="Move map to my location"
+        disabled={isLocating}
+        onPress={moveToUserLocation}
+        style={({ pressed }) => [
+          styles.locationButton,
+          pressed && styles.pressedLocationButton,
+          isLocating && styles.disabledLocationButton,
+        ]}
+      >
+        {isLocating ? (
+          <ActivityIndicator
+            color="#151F33"
+            size="small"
+          />
+        ) : (
+          <Text style={styles.locationButtonText}>
+            ◎
+          </Text>
+        )}
+      </Pressable>
 
       {selectedBuilding && (
         <View style={styles.buildingCard}>
@@ -428,6 +524,59 @@ const styles = StyleSheet.create({
     color: "#718096",
     fontSize: 13,
     textAlign: "center",
+  },
+
+  locationButton: {
+    position: "absolute",
+    top: 175,
+    right: 16,
+    width: 52,
+    height: 52,
+    alignItems: "center",
+    justifyContent: "center",
+    borderRadius: 26,
+    backgroundColor: "#FFFFFF",
+    shadowColor: "#000000",
+    shadowOffset: {
+      width: 0,
+      height: 3,
+    },
+    shadowOpacity: 0.16,
+    shadowRadius: 8,
+    elevation: 7,
+  },
+
+  pressedLocationButton: {
+    backgroundColor: "#F7FAFC",
+  },
+
+  disabledLocationButton: {
+    opacity: 0.7,
+  },
+
+  locationButtonText: {
+    color: "#151F33",
+    fontSize: 31,
+    fontWeight: "700",
+    lineHeight: 33,
+  },
+
+  userLocationOuter: {
+    width: 28,
+    height: 28,
+    alignItems: "center",
+    justifyContent: "center",
+    borderRadius: 14,
+    backgroundColor: "rgba(32, 138, 239, 0.25)",
+  },
+
+  userLocationInner: {
+    width: 16,
+    height: 16,
+    borderWidth: 3,
+    borderColor: "#FFFFFF",
+    borderRadius: 8,
+    backgroundColor: "#208AEF",
   },
 
   marker: {
