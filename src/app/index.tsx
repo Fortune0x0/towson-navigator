@@ -5,7 +5,13 @@ import {
   type CameraRef,
 } from "@maplibre/maplibre-react-native";
 import * as Location from "expo-location";
-import { useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import {
   ActivityIndicator,
   Alert,
@@ -17,7 +23,7 @@ import {
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 
-import { buildings } from "../data/buildings";
+import { fetchBuildings } from "../data/buildings";
 import {
   Building,
   Coordinate,
@@ -34,6 +40,10 @@ const TOWSON_CENTER: Coordinate = [
 export default function HomeScreen() {
   const cameraRef = useRef<CameraRef>(null);
 
+  const [buildings, setBuildings] = useState<
+    Building[]
+  >([]);
+
   const [selectedBuilding, setSelectedBuilding] =
     useState<Building | null>(null);
 
@@ -44,6 +54,36 @@ export default function HomeScreen() {
 
   const [isLocating, setIsLocating] =
     useState(false);
+
+  const [isLoadingBuildings, setIsLoadingBuildings] =
+    useState(true);
+
+  const [buildingError, setBuildingError] = useState<
+    string | null
+  >(null);
+
+  const loadBuildings = useCallback(async () => {
+    try {
+      setIsLoadingBuildings(true);
+      setBuildingError(null);
+
+      const loadedBuildings = await fetchBuildings();
+
+      setBuildings(loadedBuildings);
+    } catch (error) {
+      console.error("Unable to load buildings:", error);
+
+      setBuildingError(
+        "The campus buildings could not be loaded. Make sure the backend is running."
+      );
+    } finally {
+      setIsLoadingBuildings(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadBuildings();
+  }, [loadBuildings]);
 
   const filteredBuildings = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
@@ -72,7 +112,7 @@ export default function HomeScreen() {
         categoryMatches
       );
     });
-  }, [searchQuery]);
+  }, [buildings, searchQuery]);
 
   function selectBuilding(building: Building) {
     setSelectedBuilding(building);
@@ -219,8 +259,13 @@ export default function HomeScreen() {
               accessibilityLabel="Search campus buildings"
               autoCapitalize="none"
               autoCorrect={false}
+              editable={!isLoadingBuildings}
               onChangeText={setSearchQuery}
-              placeholder="Search buildings or services"
+              placeholder={
+                isLoadingBuildings
+                  ? "Loading campus buildings..."
+                  : "Search buildings or services"
+              }
               placeholderTextColor="#718096"
               returnKeyType="search"
               style={styles.searchInput}
@@ -238,51 +283,96 @@ export default function HomeScreen() {
                 </Text>
               </Pressable>
             )}
+
+            {isLoadingBuildings && (
+              <ActivityIndicator
+                color="#C88700"
+                size="small"
+              />
+            )}
           </View>
 
-          {searchQuery.trim().length > 0 && (
-            <View style={styles.searchResults}>
-              {filteredBuildings.map((building) => (
-                <Pressable
-                  key={building.id}
-                  onPress={() => selectBuilding(building)}
-                  style={({ pressed }) => [
-                    styles.searchResult,
-                    pressed && styles.pressedSearchResult,
-                  ]}
-                >
-                  <View style={styles.resultBadge}>
-                    <Text style={styles.resultBadgeText}>
-                      {building.abbreviation}
-                    </Text>
-                  </View>
+          {buildingError && (
+            <View style={styles.errorContainer}>
+              <View style={styles.errorInformation}>
+                <Text style={styles.errorTitle}>
+                  Buildings unavailable
+                </Text>
 
-                  <View style={styles.resultInformation}>
-                    <Text style={styles.resultName}>
-                      {building.name}
-                    </Text>
+                <Text style={styles.errorText}>
+                  {buildingError}
+                </Text>
+              </View>
 
-                    <Text style={styles.resultCategories}>
-                      {building.categories.join(" • ")}
-                    </Text>
-                  </View>
-                </Pressable>
-              ))}
-
-              {filteredBuildings.length === 0 && (
-                <View style={styles.noResultsContainer}>
-                  <Text style={styles.noResultsTitle}>
-                    No buildings found
-                  </Text>
-
-                  <Text style={styles.noResultsText}>
-                    Try a building name, abbreviation, or
-                    category.
-                  </Text>
-                </View>
-              )}
+              <Pressable
+                accessibilityLabel="Retry loading buildings"
+                onPress={() => {
+                  void loadBuildings();
+                }}
+                style={styles.retryButton}
+              >
+                <Text style={styles.retryButtonText}>
+                  Retry
+                </Text>
+              </Pressable>
             </View>
           )}
+
+          {searchQuery.trim().length > 0 &&
+            !buildingError && (
+              <View style={styles.searchResults}>
+                {filteredBuildings.map((building) => (
+                  <Pressable
+                    key={building.id}
+                    onPress={() =>
+                      selectBuilding(building)
+                    }
+                    style={({ pressed }) => [
+                      styles.searchResult,
+                      pressed &&
+                        styles.pressedSearchResult,
+                    ]}
+                  >
+                    <View style={styles.resultBadge}>
+                      <Text
+                        style={styles.resultBadgeText}
+                      >
+                        {building.abbreviation}
+                      </Text>
+                    </View>
+
+                    <View
+                      style={styles.resultInformation}
+                    >
+                      <Text style={styles.resultName}>
+                        {building.name}
+                      </Text>
+
+                      <Text
+                        style={styles.resultCategories}
+                      >
+                        {building.categories.join(" • ")}
+                      </Text>
+                    </View>
+                  </Pressable>
+                ))}
+
+                {filteredBuildings.length === 0 && (
+                  <View
+                    style={styles.noResultsContainer}
+                  >
+                    <Text style={styles.noResultsTitle}>
+                      No buildings found
+                    </Text>
+
+                    <Text style={styles.noResultsText}>
+                      Try a building name,
+                      abbreviation, or category.
+                    </Text>
+                  </View>
+                )}
+              </View>
+            )}
         </View>
       </SafeAreaView>
 
@@ -446,6 +536,54 @@ const styles = StyleSheet.create({
     color: "#4A5568",
     fontSize: 23,
     lineHeight: 25,
+  },
+
+  errorContainer: {
+    flexDirection: "row",
+    alignItems: "center",
+    marginTop: 8,
+    padding: 14,
+    borderRadius: 16,
+    backgroundColor: "#FFF3E0",
+    shadowColor: "#000000",
+    shadowOffset: {
+      width: 0,
+      height: 3,
+    },
+    shadowOpacity: 0.12,
+    shadowRadius: 8,
+    elevation: 5,
+  },
+
+  errorInformation: {
+    flex: 1,
+    paddingRight: 10,
+  },
+
+  errorTitle: {
+    color: "#8A4B00",
+    fontSize: 14,
+    fontWeight: "800",
+  },
+
+  errorText: {
+    marginTop: 3,
+    color: "#9A5A00",
+    fontSize: 12,
+    lineHeight: 17,
+  },
+
+  retryButton: {
+    paddingHorizontal: 14,
+    paddingVertical: 9,
+    borderRadius: 12,
+    backgroundColor: "#FFB81C",
+  },
+
+  retryButtonText: {
+    color: "#151F33",
+    fontSize: 13,
+    fontWeight: "800",
   },
 
   searchResults: {

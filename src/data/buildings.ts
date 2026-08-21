@@ -1,54 +1,56 @@
-import { Building } from "../types/building";
+import { Platform } from "react-native";
 
-export const buildings: Building[] = [
-  {
-    id: "cook-library",
-    name: "Albert S. Cook Library",
-    abbreviation: "CK",
-    description:
-      "Towson University's main library, with study spaces, computers, research services, and academic resources.",
-    coordinate: [-76.6083, 39.3942],
-    categories: ["Library", "Study"],
-    accessible: true,
-  },
-  {
-    id: "university-union",
-    name: "University Union",
-    abbreviation: "UU",
-    description:
-      "A central campus building containing dining, student organizations, meeting spaces, and student services.",
-    coordinate: [-76.6108, 39.3951],
-    categories: ["Dining", "Student Services"],
-    accessible: true,
-  },
-  {
-    id: "stephens-hall",
-    name: "Stephens Hall",
-    abbreviation: "ST",
-    description:
-      "A historic academic building that houses Towson University's College of Business and Economics and Stephens Hall Theatre.",
-    coordinate: [-76.6067, 39.3917],
-    categories: ["Academic", "Theatre"],
-    accessible: true,
-  },
-  {
-    id: "science-complex",
-    name: "Science Complex",
-    abbreviation: "SC",
-    description:
-      "Towson University's largest academic building, containing classrooms, teaching laboratories, research laboratories, and collaborative spaces.",
-    coordinate: [-76.6057, 39.3905],
-    categories: ["Academic", "Science"],
-    accessible: true,
-  },
-  {
-    id: "west-village-commons",
-    name: "West Village Commons",
-    abbreviation: "WVC",
-    description:
-      "A gathering place in West Village containing dining, student services, meeting spaces, and event facilities.",
-    coordinate: [-76.6161, 39.3966],
-    categories: ["Dining", "Student Services"],
-    accessible: true,
-  },
-];
+import {
+  Building,
+  Coordinate,
+} from "../types/building";
+
+interface BuildingApiResponse {
+  id: string;
+  name: string;
+  abbreviation: string;
+  description: string;
+  longitude: number;
+  latitude: number;
+  categories: string[];
+  accessible: boolean;
+}
+
+const API_HOST =
+  Platform.OS === "android"
+    ? "http://10.0.2.2:8080"
+    : "http://localhost:8080";
+
+const BUILDINGS_URL = `${API_HOST}/api/buildings`;
+
+export async function fetchBuildings(): Promise<
+  Building[]
+> {
+  const response = await fetch(BUILDINGS_URL);
+
+  if (!response.ok) {
+    throw new Error(
+      `Building request failed with status ${response.status}`
+    );
+  }
+
+  const apiBuildings =
+    (await response.json()) as BuildingApiResponse[];
+
+  return apiBuildings.map((building) => {
+    const coordinate: Coordinate = [
+      building.longitude,
+      building.latitude,
+    ];
+
+    return {
+      id: building.id,
+      name: building.name,
+      abbreviation: building.abbreviation,
+      description: building.description,
+      coordinate,
+      categories: building.categories,
+      accessible: building.accessible,
+    };
+  });
+}
