@@ -1,5 +1,7 @@
 import {
   Camera,
+  GeoJSONSource,
+  Layer,
   Map,
   ViewAnnotation,
   type CameraRef,
@@ -25,9 +27,15 @@ import { SafeAreaView } from "react-native-safe-area-context";
 
 import { fetchBuildings } from "../data/buildings";
 import {
+  fetchWalkingRoute,
+  formatWalkingDistance,
+  formatWalkingDuration,
+} from "../data/routes";
+import type {
   Building,
   Coordinate,
 } from "../types/building";
+import type { WalkingRoute } from "../types/route";
 
 const OPEN_FREE_MAP_STYLE =
   "https://tiles.openfreemap.org/styles/liberty";
@@ -40,20 +48,26 @@ const TOWSON_CENTER: Coordinate = [
 export default function HomeScreen() {
   const cameraRef = useRef<CameraRef>(null);
 
-  const [buildings, setBuildings] = useState<
-    Building[]
-  >([]);
+  const [buildings, setBuildings] = useState<Building[]>(
+    []
+  );
 
   const [selectedBuilding, setSelectedBuilding] =
     useState<Building | null>(null);
+
+  const [routeDestination, setRouteDestination] =
+    useState<Building | null>(null);
+
+  const [walkingRoute, setWalkingRoute] =
+    useState<WalkingRoute | null>(null);
 
   const [searchQuery, setSearchQuery] = useState("");
 
   const [userCoordinate, setUserCoordinate] =
     useState<Coordinate | null>(null);
 
-  const [isLocating, setIsLocating] =
-    useState(false);
+  const [isLocating, setIsLocating] = useState(false);
+  const [isRouting, setIsRouting] = useState(false);
 
   const [isLoadingBuildings, setIsLoadingBuildings] =
     useState(true);
@@ -114,7 +128,24 @@ export default function HomeScreen() {
     });
   }, [buildings, searchQuery]);
 
+  const routeShape = useMemo(() => {
+    if (!walkingRoute) {
+      return null;
+    }
+
+    return {
+      type: "Feature" as const,
+      properties: {},
+      geometry: {
+        type: "LineString" as const,
+        coordinates: walkingRoute.coordinates,
+      },
+    };
+  }, [walkingRoute]);
+
   function selectBuilding(building: Building) {
+    setWalkingRoute(null);
+    setRouteDestination(null);
     setSelectedBuilding(building);
     setSearchQuery("");
 
@@ -129,31 +160,42 @@ export default function HomeScreen() {
     setSearchQuery("");
   }
 
+  async function requestCurrentCoordinate(): Promise<
+    Coordinate | null
+  > {
+    const permission =
+      await Location.requestForegroundPermissionsAsync();
+
+    if (permission.status !== "granted") {
+      Alert.alert(
+        "Location permission required",
+        "Allow location access to display your position and calculate a walking route."
+      );
+
+      return null;
+    }
+
+    const location =
+      await Location.getCurrentPositionAsync({
+        accuracy: Location.Accuracy.High,
+      });
+
+    return [
+      location.coords.longitude,
+      location.coords.latitude,
+    ];
+  }
+
   async function moveToUserLocation() {
     try {
       setIsLocating(true);
 
-      const permission =
-        await Location.requestForegroundPermissionsAsync();
+      const coordinate =
+        await requestCurrentCoordinate();
 
-      if (permission.status !== "granted") {
-        Alert.alert(
-          "Location permission required",
-          "Allow location access to display your position on the campus map."
-        );
-
+      if (!coordinate) {
         return;
       }
-
-      const location =
-        await Location.getCurrentPositionAsync({
-          accuracy: Location.Accuracy.High,
-        });
-
-      const coordinate: Coordinate = [
-        location.coords.longitude,
-        location.coords.latitude,
-      ];
 
       setUserCoordinate(coordinate);
       setSelectedBuilding(null);
@@ -179,6 +221,123 @@ export default function HomeScreen() {
     }
   }
 
+  function fitCameraToRoute(
+  coordinates: Coordinate[]
+) {
+  if (coordinates.length === 0) {
+    return;
+  }
+
+  let minimumLongitude = coordinates[0][0];
+  let maximumLongitude = coordinates[0][0];
+  let minimumLatitude = coordinates[0][1];
+  let maximumLatitude = coordinates[0][1];
+
+  for (const [longitude, latitude] of coordinates) {
+    minimumLongitude = Math.min(
+      minimumLongitude,
+      longitude
+    );
+
+    maximumLongitude = Math.max(
+      maximumLongitude,
+      longitude
+    );
+
+    minimumLatitude = Math.min(
+      minimumLatitude,
+      latitude
+    );
+
+    maximumLatitude = Math.max(
+      maximumLatitude,
+      latitude
+    );
+  }
+
+  setTimeout(() => {
+    cameraRef.current?.fitBounds(
+      [
+        minimumLongitude,
+        minimumLatitude,
+        maximumLongitude,
+        maximumLatitude,
+      ],
+      {
+        padding: {
+          top: 130,
+          right: 45,
+          bottom: 230,
+          left: 45,
+        },
+        duration: 900,
+      }
+    );
+  }, 100);
+}
+
+  async function startWalkingRoute() {
+    if (!selectedBuilding) {
+      return;
+    }
+
+    const destination = selectedBuilding;
+
+    try {
+      setIsRouting(true);
+
+      let startCoordinate = userCoordinate;
+
+      if (!startCoordinate) {
+        startCoordinate =
+          await requestCurrentCoordinate();
+
+        if (!startCoordinate) {
+          return;
+        }
+
+        setUserCoordinate(startCoordinate);
+      }
+
+      const route = await fetchWalkingRoute(
+        startCoordinate,
+        destination.coordinate
+      );
+
+      setWalkingRoute(route);
+      setRouteDestination(destination);
+      setSelectedBuilding(null);
+      setSearchQuery("");
+
+      fitCameraToRoute(route.coordinates);
+    } catch (error) {
+      console.error(
+        "Unable to calculate walking route:",
+        error
+      );
+
+      Alert.alert(
+        "Unable to calculate route",
+        "Make sure the backend is running and that your device has an internet connection."
+      );
+    } finally {
+      setIsRouting(false);
+    }
+  }
+
+  function cancelWalkingRoute() {
+    setWalkingRoute(null);
+    setRouteDestination(null);
+
+    if (userCoordinate) {
+      cameraRef.current?.easeTo({
+        center: userCoordinate,
+        zoom: 16,
+        duration: 700,
+      });
+    }
+  }
+
   return (
     <View style={styles.container}>
       <Map
@@ -193,42 +352,75 @@ export default function HomeScreen() {
           }}
         />
 
-        {buildings.map((building) => (
-          <ViewAnnotation
-            id={building.id}
-            key={building.id}
-            lngLat={building.coordinate}
-            anchor="bottom"
-            selected={selectedBuilding?.id === building.id}
-            onPress={() => selectBuilding(building)}
+        {routeShape && (
+          <GeoJSONSource
+            id="walking-route-source"
+            data={routeShape}
           >
-            <View
-              style={[
-                styles.marker,
-                selectedBuilding?.id === building.id &&
-                  styles.selectedMarker,
-              ]}
-            >
-              <Text
-                style={[
-                  styles.markerText,
-                  selectedBuilding?.id === building.id &&
-                    styles.selectedMarkerText,
-                ]}
-              >
-                {building.abbreviation}
-              </Text>
+            <Layer
+              id="walking-route-outline"
+              type="line"
+              style={{
+                lineColor: "#FFFFFF",
+                lineOpacity: 0.95,
+                lineWidth: 9,
+              }}
+            />
 
+            <Layer
+              id="walking-route-line"
+              type="line"
+              style={{
+                lineColor: "#208AEF",
+                lineOpacity: 1,
+                lineWidth: 5,
+              }}
+            />
+          </GeoJSONSource>
+        )}
+
+        {buildings.map((building) => {
+          const isHighlighted =
+            selectedBuilding?.id === building.id ||
+            routeDestination?.id === building.id;
+
+          return (
+            <ViewAnnotation
+              id={building.id}
+              key={building.id}
+              lngLat={building.coordinate}
+              anchor="bottom"
+              selected={isHighlighted}
+              onPress={() => selectBuilding(building)}
+            >
               <View
                 style={[
-                  styles.markerPoint,
-                  selectedBuilding?.id === building.id &&
-                    styles.selectedMarkerPoint,
+                  styles.marker,
+                  isHighlighted &&
+                    styles.selectedMarker,
                 ]}
-              />
-            </View>
-          </ViewAnnotation>
-        ))}
+              >
+                <Text
+                  style={[
+                    styles.markerText,
+                    isHighlighted &&
+                      styles.selectedMarkerText,
+                  ]}
+                >
+                  {building.abbreviation}
+                </Text>
+
+                <View
+                  style={[
+                    styles.markerPoint,
+                    isHighlighted &&
+                      styles.selectedMarkerPoint,
+                  ]}
+                />
+              </View>
+            </ViewAnnotation>
+          );
+        })}
 
         {userCoordinate && (
           <ViewAnnotation
@@ -378,12 +570,15 @@ export default function HomeScreen() {
 
       <Pressable
         accessibilityLabel="Move map to my location"
-        disabled={isLocating}
-        onPress={moveToUserLocation}
+        disabled={isLocating || isRouting}
+        onPress={() => {
+          void moveToUserLocation();
+        }}
         style={({ pressed }) => [
           styles.locationButton,
           pressed && styles.pressedLocationButton,
-          isLocating && styles.disabledLocationButton,
+          (isLocating || isRouting) &&
+            styles.disabledLocationButton,
         ]}
       >
         {isLocating ? (
@@ -415,6 +610,7 @@ export default function HomeScreen() {
 
             <Pressable
               accessibilityLabel="Close building information"
+              disabled={isRouting}
               onPress={() => setSelectedBuilding(null)}
               style={styles.closeButton}
             >
@@ -447,18 +643,104 @@ export default function HomeScreen() {
           </View>
 
           <Pressable
+            accessibilityLabel={`Navigate to ${selectedBuilding.name}`}
+            disabled={isRouting}
             onPress={() => {
-              console.log(
-                `Navigate to ${selectedBuilding.name}`
-              );
+              void startWalkingRoute();
             }}
             style={({ pressed }) => [
               styles.navigateButton,
               pressed && styles.pressedNavigateButton,
+              isRouting && styles.disabledNavigateButton,
             ]}
           >
-            <Text style={styles.navigateText}>
-              Navigate here
+            {isRouting ? (
+              <View style={styles.routingButtonContent}>
+                <ActivityIndicator
+                  color="#151F33"
+                  size="small"
+                />
+
+                <Text style={styles.navigateText}>
+                  Calculating route...
+                </Text>
+              </View>
+            ) : (
+              <Text style={styles.navigateText}>
+                Navigate here
+              </Text>
+            )}
+          </Pressable>
+        </View>
+      )}
+
+      {walkingRoute && routeDestination && (
+        <View style={styles.routeCard}>
+          <View style={styles.cardHandle} />
+
+          <View style={styles.cardHeader}>
+            <View style={styles.headingContainer}>
+              <Text style={styles.routeEyebrow}>
+                WALKING ROUTE
+              </Text>
+
+              <Text style={styles.buildingName}>
+                {routeDestination.name}
+              </Text>
+            </View>
+
+            <Pressable
+              accessibilityLabel="Cancel walking route"
+              onPress={cancelWalkingRoute}
+              style={styles.closeButton}
+            >
+              <Text style={styles.closeText}>×</Text>
+            </Pressable>
+          </View>
+
+          <View style={styles.routeInformation}>
+            <View style={styles.routeStat}>
+              <Text style={styles.routeStatValue}>
+                {formatWalkingDuration(
+                  walkingRoute.durationSeconds
+                )}
+              </Text>
+
+              <Text style={styles.routeStatLabel}>
+                Estimated time
+              </Text>
+            </View>
+
+            <View style={styles.routeDivider} />
+
+            <View style={styles.routeStat}>
+              <Text style={styles.routeStatValue}>
+                {formatWalkingDistance(
+                  walkingRoute.distanceMeters
+                )}
+              </Text>
+
+              <Text style={styles.routeStatLabel}>
+                Walking distance
+              </Text>
+            </View>
+          </View>
+
+          <Text style={styles.routeMessage}>
+            Follow the blue walking route to{" "}
+            {routeDestination.abbreviation}.
+          </Text>
+
+          <Pressable
+            accessibilityLabel="End walking route"
+            onPress={cancelWalkingRoute}
+            style={({ pressed }) => [
+              styles.endRouteButton,
+              pressed && styles.pressedEndRouteButton,
+            ]}
+          >
+            <Text style={styles.endRouteText}>
+              End route
             </Text>
           </Pressable>
         </View>
@@ -477,7 +759,11 @@ const styles = StyleSheet.create({
   },
 
   overlay: {
-    ...StyleSheet.absoluteFill,
+    position: "absolute",
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
   },
 
   searchContainer: {
@@ -778,6 +1064,24 @@ const styles = StyleSheet.create({
     elevation: 12,
   },
 
+  routeCard: {
+    position: "absolute",
+    right: 14,
+    bottom: 20,
+    left: 14,
+    padding: 20,
+    borderRadius: 24,
+    backgroundColor: "#FFFFFF",
+    shadowColor: "#000000",
+    shadowOffset: {
+      width: 0,
+      height: -4,
+    },
+    shadowOpacity: 0.16,
+    shadowRadius: 14,
+    elevation: 12,
+  },
+
   cardHandle: {
     alignSelf: "center",
     width: 44,
@@ -866,9 +1170,87 @@ const styles = StyleSheet.create({
     backgroundColor: "#E5A400",
   },
 
+  disabledNavigateButton: {
+    opacity: 0.65,
+  },
+
+  routingButtonContent: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+  },
+
   navigateText: {
     color: "#151F33",
     fontSize: 16,
+    fontWeight: "800",
+  },
+
+  routeEyebrow: {
+    marginBottom: 5,
+    color: "#208AEF",
+    fontSize: 12,
+    fontWeight: "900",
+    letterSpacing: 1,
+  },
+
+  routeInformation: {
+    flexDirection: "row",
+    alignItems: "center",
+    marginTop: 18,
+    padding: 14,
+    borderRadius: 15,
+    backgroundColor: "#EDF6FF",
+  },
+
+  routeStat: {
+    flex: 1,
+    alignItems: "center",
+  },
+
+  routeStatValue: {
+    color: "#151F33",
+    fontSize: 20,
+    fontWeight: "900",
+  },
+
+  routeStatLabel: {
+    marginTop: 3,
+    color: "#4A5568",
+    fontSize: 12,
+  },
+
+  routeDivider: {
+    width: 1,
+    height: 38,
+    backgroundColor: "#B8D8F5",
+  },
+
+  routeMessage: {
+    marginTop: 14,
+    color: "#4A5568",
+    fontSize: 14,
+    lineHeight: 20,
+  },
+
+  endRouteButton: {
+    height: 48,
+    alignItems: "center",
+    justifyContent: "center",
+    marginTop: 15,
+    borderWidth: 1,
+    borderColor: "#CBD5E0",
+    borderRadius: 14,
+    backgroundColor: "#FFFFFF",
+  },
+
+  pressedEndRouteButton: {
+    backgroundColor: "#F7FAFC",
+  },
+
+  endRouteText: {
+    color: "#151F33",
+    fontSize: 15,
     fontWeight: "800",
   },
 });
