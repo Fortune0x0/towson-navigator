@@ -16,35 +16,40 @@ import tools.jackson.databind.JsonNode;
 @Service
 public class RouteService {
 
+    private record DecodedValue(long value, int nextIndex) {
+    }
+
     private static final String VALHALLA_ROUTE_URL =
         "https://valhalla1.openstreetmap.de/route";
 
-    private final RestClient restClient = RestClient.builder().build();
+    private final RestClient restClient;
 
-    public RouteResponse calculateWalkingRoute(
+    public RouteService() {
+        this.restClient = RestClient.builder().build();
+    }
+
+    public RouteResponse createWalkingRoute(
         double startLatitude,
         double startLongitude,
         double endLatitude,
         double endLongitude
     ) {
         Map<String, Object> requestBody = Map.of(
-            "locations", List.of(
+            "locations",
+            List.of(
                 Map.of(
                     "lat", startLatitude,
-                    "lon", startLongitude,
-                    "type", "break"
+                    "lon", startLongitude
                 ),
                 Map.of(
                     "lat", endLatitude,
-                    "lon", endLongitude,
-                    "type", "break"
+                    "lon", endLongitude
                 )
             ),
             "costing", "pedestrian",
-            "format", "osrm",
-            "shape_format", "geojson",
             "units", "kilometers",
-            "language", "en-US"
+            "language", "en-US",
+            "directions_type", "instructions"
         );
 
         try {
@@ -52,73 +57,179 @@ public class RouteService {
                 .post()
                 .uri(VALHALLA_ROUTE_URL)
                 .contentType(MediaType.APPLICATION_JSON)
+                .header("User-Agent", "TowsonNavigator/1.0")
                 .header("X-Client-Id", "towson-navigator-development")
-                .header("User-Agent", "Towson-Navigator-Development")
                 .body(requestBody)
                 .retrieve()
                 .body(JsonNode.class);
 
-            return convertResponse(response);
+            if (response == null) {
+                throw new ResponseStatusException(
+                    BAD_GATEWAY,
+                    "The routing service returned an empty response."
+                );
+            }
+
+            return parseRouteResponse(response);
         } catch (ResponseStatusException exception) {
             throw exception;
         } catch (Exception exception) {
             throw new ResponseStatusException(
                 BAD_GATEWAY,
-                "The walking-route service is currently unavailable.",
+                "Unable to calculate the walking route.",
                 exception
             );
         }
     }
 
-    private RouteResponse convertResponse(JsonNode response) {
-        if (
-            response == null
-                || !response.has("routes")
-                || response.path("routes").isEmpty()
-        ) {
+    private RouteResponse parseRouteResponse(JsonNode response) {
+        JsonNode trip = response.path("trip");
+        JsonNode legs = trip.path("legs");
+
+        if (!legs.isArray() || legs.isEmpty()) {
             throw new ResponseStatusException(
                 BAD_GATEWAY,
-                "The routing service did not return a route."
-            );
-        }
-
-        JsonNode route = response.path("routes").get(0);
-        JsonNode coordinateNodes = route.path("geometry").path("coordinates");
-
-        if (!coordinateNodes.isArray() || coordinateNodes.isEmpty()) {
-            throw new ResponseStatusException(
-                BAD_GATEWAY,
-                "The routing service returned an invalid route."
+                "The routing service did not return a walking route."
             );
         }
 
         List<List<Double>> coordinates = new ArrayList<>();
+        List<RouteManeuverResponse> maneuvers = new ArrayList<>();
 
-        for (JsonNode coordinateNode : coordinateNodes) {
-            if (!coordinateNode.isArray() || coordinateNode.size() < 2) {
+        int shapeIndexOffset = 0;
+
+        for (JsonNode leg : legs) {
+            String encodedShape = leg.path("shape").asText();
+
+            if (encodedShape.isBlank()) {
                 continue;
             }
 
-            double longitude = coordinateNode.get(0).asDouble();
-            double latitude = coordinateNode.get(1).asDouble();
+            List<List<Double>> legCoordinates = decodePolyline6(encodedShape);
 
-            coordinates.add(List.of(longitude, latitude));
+            if (!coordinates.isEmpty() && !legCoordinates.isEmpty()) {
+                legCoordinates.remove(0);
+            }
+
+            coordinates.addAll(legCoordinates);
+
+            JsonNode legManeuvers = leg.path("maneuvers");
+
+            if (legManeuvers.isArray()) {
+                for (JsonNode maneuver : legManeuvers) {
+                    double distanceMeters =
+                        maneuver.path("length").asDouble() * 1000.0;
+
+                    double durationSeconds =
+                        maneuver.path("time").asDouble();
+
+                    int beginShapeIndex =
+                        maneuver.path("begin_shape_index").asInt()
+                            + shapeIndexOffset;
+
+                    int endShapeIndex =
+                        maneuver.path("end_shape_index").asInt()
+                            + shapeIndexOffset;
+
+                    maneuvers.add(
+                        new RouteManeuverResponse(
+                            maneuver.path("type").asInt(),
+                            maneuver.path("instruction").asText(),
+                            distanceMeters,
+                            durationSeconds,
+                            beginShapeIndex,
+                            endShapeIndex
+                        )
+                    );
+                }
+            }
+
+            shapeIndexOffset = Math.max(0, coordinates.size() - 1);
         }
 
-        if (coordinates.isEmpty()) {
+        JsonNode summary = trip.path("summary");
+
+        double distanceMeters =
+            summary.path("length").asDouble() * 1000.0;
+
+        double durationSeconds =
+            summary.path("time").asDouble();
+
+        if (coordinates.size() < 2) {
             throw new ResponseStatusException(
                 BAD_GATEWAY,
-                "The routing service returned no route coordinates."
+                "The walking route did not contain enough coordinates."
             );
         }
-
-        double distanceMeters = route.path("distance").asDouble();
-        double durationSeconds = route.path("duration").asDouble();
 
         return new RouteResponse(
             coordinates,
             distanceMeters,
-            durationSeconds
+            durationSeconds,
+            maneuvers
         );
+    }
+
+    private List<List<Double>> decodePolyline6(String encodedPolyline) {
+        List<List<Double>> coordinates = new ArrayList<>();
+
+        int index = 0;
+        long latitude = 0;
+        long longitude = 0;
+
+        while (index < encodedPolyline.length()) {
+            DecodedValue latitudeValue =
+                decodeNextValue(encodedPolyline, index);
+
+            index = latitudeValue.nextIndex();
+            latitude += latitudeValue.value();
+
+            DecodedValue longitudeValue =
+                decodeNextValue(encodedPolyline, index);
+
+            index = longitudeValue.nextIndex();
+            longitude += longitudeValue.value();
+
+            coordinates.add(
+                new ArrayList<>(
+                    List.of(
+                        longitude / 1_000_000.0,
+                        latitude / 1_000_000.0
+                    )
+                )
+            );
+        }
+
+        return coordinates;
+    }
+
+    private DecodedValue decodeNextValue(
+        String encodedPolyline,
+        int startingIndex
+    ) {
+        long result = 0;
+        int shift = 0;
+        int index = startingIndex;
+        int currentByte;
+
+        do {
+            if (index >= encodedPolyline.length()) {
+                throw new ResponseStatusException(
+                    BAD_GATEWAY,
+                    "The routing service returned an invalid route shape."
+                );
+            }
+
+            currentByte = encodedPolyline.charAt(index++) - 63;
+            result |= (long) (currentByte & 0x1F) << shift;
+            shift += 5;
+        } while (currentByte >= 0x20);
+
+        long decodedValue =
+            (result & 1) != 0
+                ? ~(result >> 1)
+                : result >> 1;
+
+        return new DecodedValue(decodedValue, index);
     }
 }
