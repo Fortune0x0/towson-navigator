@@ -7,6 +7,7 @@ import {
   type CameraRef,
 } from "@maplibre/maplibre-react-native";
 import * as Location from "expo-location";
+import * as Speech from "expo-speech";
 import {
   useCallback,
   useEffect,
@@ -66,6 +67,10 @@ export default function HomeScreen() {
   const isReroutingRef = useRef(false);
   const lastRerouteTimeRef = useRef(0);
   const hasArrivedRef = useRef(false);
+  const voiceGuidanceEnabledRef = useRef(true);
+  const lastSpokenManeuverKeyRef = useRef<
+    string | null
+  >(null);
 
   const [buildings, setBuildings] = useState<Building[]>(
     []
@@ -96,6 +101,8 @@ export default function HomeScreen() {
   const [distanceToManeuver, setDistanceToManeuver] =
     useState(0);
   const [isRerouting, setIsRerouting] = useState(false);
+  const [voiceGuidanceEnabled, setVoiceGuidanceEnabled] =
+    useState(true);
 
   const [isLoadingBuildings, setIsLoadingBuildings] =
     useState(true);
@@ -131,6 +138,7 @@ export default function HomeScreen() {
     return () => {
       locationSubscriptionRef.current?.remove();
       headingSubscriptionRef.current?.remove();
+      void Speech.stop();
     };
   }, []);
 
@@ -188,6 +196,33 @@ export default function HomeScreen() {
 
   const activeManeuver =
     walkingRoute?.maneuvers[activeManeuverIndex] ?? null;
+
+  useEffect(() => {
+    if (
+      !isGuidanceActive ||
+      !voiceGuidanceEnabled ||
+      !activeManeuver ||
+      isRerouting
+    ) {
+      return;
+    }
+
+    const maneuverKey = `${activeManeuver.beginShapeIndex}-${activeManeuver.endShapeIndex}-${activeManeuver.instruction}`;
+
+    if (
+      lastSpokenManeuverKeyRef.current === maneuverKey
+    ) {
+      return;
+    }
+
+    lastSpokenManeuverKeyRef.current = maneuverKey;
+    speakInstruction(activeManeuver.instruction);
+  }, [
+    activeManeuver,
+    isGuidanceActive,
+    isRerouting,
+    voiceGuidanceEnabled,
+  ]);
 
   function selectBuilding(building: Building) {
     stopGuidance();
@@ -399,6 +434,20 @@ export default function HomeScreen() {
     setDistanceToManeuver(0);
     setIsRerouting(false);
     isReroutingRef.current = false;
+    lastSpokenManeuverKeyRef.current = null;
+    void Speech.stop();
+  }
+
+  function toggleVoiceGuidance() {
+    const nextValue = !voiceGuidanceEnabled;
+
+    voiceGuidanceEnabledRef.current = nextValue;
+    setVoiceGuidanceEnabled(nextValue);
+    lastSpokenManeuverKeyRef.current = null;
+
+    if (!nextValue) {
+      void Speech.stop();
+    }
   }
 
   function updateGuidanceProgress(
@@ -464,7 +513,15 @@ export default function HomeScreen() {
       !hasArrivedRef.current
     ) {
       hasArrivedRef.current = true;
+      const shouldAnnounceArrival =
+        voiceGuidanceEnabledRef.current;
       stopGuidance();
+
+      if (shouldAnnounceArrival) {
+        speakInstruction(
+          `You have arrived at ${destination.name}.`
+        );
+      }
 
       Alert.alert(
         "You have arrived",
@@ -507,6 +564,12 @@ export default function HomeScreen() {
       isReroutingRef.current = true;
       lastRerouteTimeRef.current = currentTime;
       setIsRerouting(true);
+
+      if (voiceGuidanceEnabledRef.current) {
+        speakInstruction(
+          "You are off route. Recalculating."
+        );
+      }
 
       const replacementRoute = await fetchWalkingRoute(
         coordinate,
@@ -563,6 +626,7 @@ export default function HomeScreen() {
       );
       setIsGuidanceActive(true);
       setShowDirections(false);
+      lastSpokenManeuverKeyRef.current = null;
 
       cameraRef.current?.easeTo({
         center: initialCoordinate,
@@ -798,6 +862,24 @@ export default function HomeScreen() {
                   : activeManeuver.instruction}
               </Text>
             </View>
+
+            <Pressable
+              accessibilityLabel={
+                voiceGuidanceEnabled
+                  ? "Mute spoken directions"
+                  : "Enable spoken directions"
+              }
+              onPress={toggleVoiceGuidance}
+              style={({ pressed }) => [
+                styles.voiceGuidanceButton,
+                pressed &&
+                  styles.pressedVoiceGuidanceButton,
+              ]}
+            >
+              <Text style={styles.voiceGuidanceButtonText}>
+                {voiceGuidanceEnabled ? "🔊" : "🔇"}
+              </Text>
+            </Pressable>
           </View>
         )}
 
@@ -1283,6 +1365,17 @@ export default function HomeScreen() {
   );
 }
 
+function speakInstruction(instruction: string) {
+  void Speech.stop().then(() => {
+    Speech.speak(instruction, {
+      language: "en-US",
+      pitch: 1,
+      rate: 0.92,
+      volume: 1,
+    });
+  });
+}
+
 function findClosestRouteIndex(
   coordinate: Coordinate,
   routeCoordinates: Coordinate[]
@@ -1702,6 +1795,24 @@ const styles = StyleSheet.create({
     fontSize: 17,
     fontWeight: "800",
     lineHeight: 22,
+  },
+
+  voiceGuidanceButton: {
+    width: 44,
+    height: 44,
+    alignItems: "center",
+    justifyContent: "center",
+    marginLeft: 8,
+    borderRadius: 14,
+    backgroundColor: "rgba(255, 255, 255, 0.12)",
+  },
+
+  pressedVoiceGuidanceButton: {
+    backgroundColor: "rgba(255, 255, 255, 0.22)",
+  },
+
+  voiceGuidanceButtonText: {
+    fontSize: 20,
   },
 
   marker: {
