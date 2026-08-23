@@ -49,6 +49,10 @@ const TOWSON_CENTER: Coordinate = [
 
 export default function HomeScreen() {
   const cameraRef = useRef<CameraRef>(null);
+  const locationSubscriptionRef =
+    useRef<Location.LocationSubscription | null>(null);
+  const headingSubscriptionRef =
+    useRef<Location.LocationSubscription | null>(null);
 
   const [buildings, setBuildings] = useState<Building[]>(
     []
@@ -72,6 +76,13 @@ export default function HomeScreen() {
   const [isRouting, setIsRouting] = useState(false);
   const [showDirections, setShowDirections] =
     useState(false);
+  const [isGuidanceActive, setIsGuidanceActive] =
+    useState(false);
+  const [userHeading, setUserHeading] = useState(0);
+  const [activeManeuverIndex, setActiveManeuverIndex] =
+    useState(0);
+  const [distanceToManeuver, setDistanceToManeuver] =
+    useState(0);
 
   const [isLoadingBuildings, setIsLoadingBuildings] =
     useState(true);
@@ -102,6 +113,13 @@ export default function HomeScreen() {
   useEffect(() => {
     void loadBuildings();
   }, [loadBuildings]);
+
+  useEffect(() => {
+    return () => {
+      locationSubscriptionRef.current?.remove();
+      headingSubscriptionRef.current?.remove();
+    };
+  }, []);
 
   const filteredBuildings = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
@@ -147,7 +165,11 @@ export default function HomeScreen() {
     };
   }, [walkingRoute]);
 
+  const activeManeuver =
+    walkingRoute?.maneuvers[activeManeuverIndex] ?? null;
+
   function selectBuilding(building: Building) {
+    stopGuidance();
     setWalkingRoute(null);
     setRouteDestination(null);
     setShowDirections(false);
@@ -332,6 +354,7 @@ export default function HomeScreen() {
   }
 
   function cancelWalkingRoute() {
+    stopGuidance();
     setWalkingRoute(null);
     setRouteDestination(null);
     setShowDirections(false);
@@ -342,6 +365,143 @@ export default function HomeScreen() {
         zoom: 16,
         duration: 700,
       });
+    }
+  }
+
+  function stopGuidance() {
+    locationSubscriptionRef.current?.remove();
+    headingSubscriptionRef.current?.remove();
+    locationSubscriptionRef.current = null;
+    headingSubscriptionRef.current = null;
+    setIsGuidanceActive(false);
+    setActiveManeuverIndex(0);
+    setDistanceToManeuver(0);
+  }
+
+  function updateGuidanceProgress(
+    coordinate: Coordinate,
+    route: WalkingRoute
+  ) {
+    const closestRouteIndex = findClosestRouteIndex(
+      coordinate,
+      route.coordinates
+    );
+
+    const nextManeuverIndex = route.maneuvers.findIndex(
+      (maneuver) =>
+        closestRouteIndex <= maneuver.endShapeIndex
+    );
+
+    const resolvedManeuverIndex =
+      nextManeuverIndex >= 0
+        ? nextManeuverIndex
+        : Math.max(0, route.maneuvers.length - 1);
+
+    setActiveManeuverIndex(resolvedManeuverIndex);
+
+    const maneuver =
+      route.maneuvers[resolvedManeuverIndex];
+
+    if (!maneuver) {
+      setDistanceToManeuver(0);
+      return;
+    }
+
+    setDistanceToManeuver(
+      calculateRemainingRouteDistance(
+        coordinate,
+        closestRouteIndex,
+        maneuver.endShapeIndex,
+        route.coordinates
+      )
+    );
+  }
+
+  async function startGuidance() {
+    if (!walkingRoute || !routeDestination) {
+      return;
+    }
+
+    try {
+      const permission =
+        await Location.requestForegroundPermissionsAsync();
+
+      if (permission.status !== "granted") {
+        Alert.alert(
+          "Location permission required",
+          "Allow location access to begin live walking guidance."
+        );
+        return;
+      }
+
+      locationSubscriptionRef.current?.remove();
+      headingSubscriptionRef.current?.remove();
+
+      const initialCoordinate =
+        await requestCurrentCoordinate();
+
+      if (!initialCoordinate) {
+        return;
+      }
+
+      setUserCoordinate(initialCoordinate);
+      updateGuidanceProgress(
+        initialCoordinate,
+        walkingRoute
+      );
+      setIsGuidanceActive(true);
+      setShowDirections(false);
+
+      cameraRef.current?.easeTo({
+        center: initialCoordinate,
+        zoom: 18,
+        duration: 700,
+      });
+
+      headingSubscriptionRef.current =
+        await Location.watchHeadingAsync((heading) => {
+          const nextHeading =
+            heading.trueHeading >= 0
+              ? heading.trueHeading
+              : heading.magHeading;
+
+          setUserHeading(nextHeading);
+        });
+
+      locationSubscriptionRef.current =
+        await Location.watchPositionAsync(
+          {
+            accuracy: Location.Accuracy.High,
+            timeInterval: 1000,
+            distanceInterval: 1,
+          },
+          (location) => {
+            const coordinate: Coordinate = [
+              location.coords.longitude,
+              location.coords.latitude,
+            ];
+
+            setUserCoordinate(coordinate);
+            updateGuidanceProgress(
+              coordinate,
+              walkingRoute
+            );
+
+            cameraRef.current?.easeTo({
+              center: coordinate,
+              zoom: 18,
+              duration: 850,
+            });
+          }
+        );
+    } catch (error) {
+      console.error("Unable to start guidance:", error);
+      stopGuidance();
+
+      Alert.alert(
+        "Unable to start guidance",
+        "Make sure location and compass services are available, then try again."
+      );
     }
   }
 
@@ -471,9 +631,26 @@ export default function HomeScreen() {
             lngLat={userCoordinate}
             anchor="center"
           >
-            <View style={styles.userLocationOuter}>
-              <View style={styles.userLocationInner} />
-            </View>
+            {isGuidanceActive ? (
+              <View style={styles.guidanceArrowOuter}>
+                <Text
+                  style={[
+                    styles.guidanceArrow,
+                    {
+                      transform: [
+                        { rotate: `${userHeading}deg` },
+                      ],
+                    },
+                  ]}
+                >
+                  ▲
+                </Text>
+              </View>
+            ) : (
+              <View style={styles.userLocationOuter}>
+                <View style={styles.userLocationInner} />
+              </View>
+            )}
           </ViewAnnotation>
         )}
       </Map>
@@ -482,7 +659,37 @@ export default function HomeScreen() {
         pointerEvents="box-none"
         style={styles.overlay}
       >
-        <View style={styles.searchContainer}>
+        {isGuidanceActive && activeManeuver && (
+          <View style={styles.guidanceBanner}>
+            <View style={styles.guidanceBannerIcon}>
+              <Text style={styles.guidanceBannerIconText}>
+                {getManeuverSymbol(activeManeuver.type)}
+              </Text>
+            </View>
+
+            <View style={styles.guidanceBannerInformation}>
+              <Text style={styles.guidanceDistance}>
+                {formatWalkingDistance(
+                  distanceToManeuver
+                )}
+              </Text>
+
+              <Text
+                numberOfLines={2}
+                style={styles.guidanceInstruction}
+              >
+                {activeManeuver.instruction}
+              </Text>
+            </View>
+          </View>
+        )}
+
+        <View
+          style={[
+            styles.searchContainer,
+            isGuidanceActive && styles.hidden,
+          ]}
+        >
           <Text style={styles.screenTitle}>
             Explore Towson
           </Text>
@@ -770,9 +977,43 @@ export default function HomeScreen() {
           </View>
 
           <Text style={styles.routeMessage}>
-            Follow the blue walking route to{" "}
-            {routeDestination.abbreviation}.
+            {isGuidanceActive
+              ? "Live guidance is following your location."
+              : `Follow the blue walking route to ${routeDestination.abbreviation}.`}
           </Text>
+
+          <Pressable
+            accessibilityLabel={
+              isGuidanceActive
+                ? "Stop live guidance"
+                : "Start live guidance"
+            }
+            onPress={() => {
+              if (isGuidanceActive) {
+                stopGuidance();
+              } else {
+                void startGuidance();
+              }
+            }}
+            style={({ pressed }) => [
+              styles.guidanceButton,
+              isGuidanceActive &&
+                styles.stopGuidanceButton,
+              pressed && styles.pressedGuidanceButton,
+            ]}
+          >
+            <Text
+              style={[
+                styles.guidanceButtonText,
+                isGuidanceActive &&
+                  styles.stopGuidanceButtonText,
+              ]}
+            >
+              {isGuidanceActive
+                ? "Stop live guidance"
+                : "Start live guidance"}
+            </Text>
+          </Pressable>
 
           <Pressable
             accessibilityLabel="View turn-by-turn directions"
@@ -925,6 +1166,92 @@ export default function HomeScreen() {
   );
 }
 
+function findClosestRouteIndex(
+  coordinate: Coordinate,
+  routeCoordinates: Coordinate[]
+) {
+  let closestIndex = 0;
+  let closestDistance = Number.POSITIVE_INFINITY;
+
+  routeCoordinates.forEach((routeCoordinate, index) => {
+    const distance = distanceBetweenCoordinates(
+      coordinate,
+      routeCoordinate
+    );
+
+    if (distance < closestDistance) {
+      closestDistance = distance;
+      closestIndex = index;
+    }
+  });
+
+  return closestIndex;
+}
+
+function calculateRemainingRouteDistance(
+  userCoordinate: Coordinate,
+  closestRouteIndex: number,
+  endShapeIndex: number,
+  routeCoordinates: Coordinate[]
+) {
+  const safeEndIndex = Math.min(
+    Math.max(endShapeIndex, closestRouteIndex),
+    routeCoordinates.length - 1
+  );
+
+  let distance = distanceBetweenCoordinates(
+    userCoordinate,
+    routeCoordinates[closestRouteIndex]
+  );
+
+  for (
+    let index = closestRouteIndex;
+    index < safeEndIndex;
+    index += 1
+  ) {
+    distance += distanceBetweenCoordinates(
+      routeCoordinates[index],
+      routeCoordinates[index + 1]
+    );
+  }
+
+  return distance;
+}
+
+function distanceBetweenCoordinates(
+  first: Coordinate,
+  second: Coordinate
+) {
+  const earthRadiusMeters = 6_371_000;
+  const latitude1 = degreesToRadians(first[1]);
+  const latitude2 = degreesToRadians(second[1]);
+  const latitudeDifference = degreesToRadians(
+    second[1] - first[1]
+  );
+  const longitudeDifference = degreesToRadians(
+    second[0] - first[0]
+  );
+
+  const haversine =
+    Math.sin(latitudeDifference / 2) ** 2 +
+    Math.cos(latitude1) *
+      Math.cos(latitude2) *
+      Math.sin(longitudeDifference / 2) ** 2;
+
+  return (
+    2 *
+    earthRadiusMeters *
+    Math.atan2(
+      Math.sqrt(haversine),
+      Math.sqrt(1 - haversine)
+    )
+  );
+}
+
+function degreesToRadians(degrees: number) {
+  return (degrees * Math.PI) / 180;
+}
+
 const styles = StyleSheet.create({
   container: {
     flex: 1,
@@ -940,6 +1267,10 @@ const styles = StyleSheet.create({
     right: 0,
     bottom: 0,
     left: 0,
+  },
+
+  hidden: {
+    display: "none",
   },
 
   searchContainer: {
@@ -1179,6 +1510,83 @@ const styles = StyleSheet.create({
     backgroundColor: "#208AEF",
   },
 
+  guidanceArrowOuter: {
+    width: 44,
+    height: 44,
+    alignItems: "center",
+    justifyContent: "center",
+    borderWidth: 4,
+    borderColor: "#FFFFFF",
+    borderRadius: 22,
+    backgroundColor: "#208AEF",
+    shadowColor: "#000000",
+    shadowOffset: {
+      width: 0,
+      height: 3,
+    },
+    shadowOpacity: 0.22,
+    shadowRadius: 5,
+    elevation: 9,
+  },
+
+  guidanceArrow: {
+    color: "#FFFFFF",
+    fontSize: 25,
+    lineHeight: 27,
+  },
+
+  guidanceBanner: {
+    flexDirection: "row",
+    alignItems: "center",
+    marginHorizontal: 14,
+    marginTop: 8,
+    padding: 14,
+    borderRadius: 20,
+    backgroundColor: "#151F33",
+    shadowColor: "#000000",
+    shadowOffset: {
+      width: 0,
+      height: 4,
+    },
+    shadowOpacity: 0.22,
+    shadowRadius: 10,
+    elevation: 10,
+  },
+
+  guidanceBannerIcon: {
+    width: 54,
+    height: 54,
+    alignItems: "center",
+    justifyContent: "center",
+    borderRadius: 17,
+    backgroundColor: "#FFB81C",
+  },
+
+  guidanceBannerIconText: {
+    color: "#151F33",
+    fontSize: 31,
+    fontWeight: "900",
+  },
+
+  guidanceBannerInformation: {
+    flex: 1,
+    marginLeft: 14,
+  },
+
+  guidanceDistance: {
+    color: "#FFB81C",
+    fontSize: 14,
+    fontWeight: "900",
+  },
+
+  guidanceInstruction: {
+    marginTop: 3,
+    color: "#FFFFFF",
+    fontSize: 17,
+    fontWeight: "800",
+    lineHeight: 22,
+  },
+
   marker: {
     position: "relative",
     minWidth: 48,
@@ -1407,6 +1815,35 @@ const styles = StyleSheet.create({
     color: "#4A5568",
     fontSize: 14,
     lineHeight: 20,
+  },
+
+  guidanceButton: {
+    height: 50,
+    alignItems: "center",
+    justifyContent: "center",
+    marginTop: 15,
+    borderRadius: 14,
+    backgroundColor: "#208AEF",
+  },
+
+  stopGuidanceButton: {
+    borderWidth: 1,
+    borderColor: "#CBD5E0",
+    backgroundColor: "#FFFFFF",
+  },
+
+  pressedGuidanceButton: {
+    opacity: 0.78,
+  },
+
+  guidanceButtonText: {
+    color: "#FFFFFF",
+    fontSize: 15,
+    fontWeight: "800",
+  },
+
+  stopGuidanceButtonText: {
+    color: "#151F33",
   },
 
   viewDirectionsButton: {
