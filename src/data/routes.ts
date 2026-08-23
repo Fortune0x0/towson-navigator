@@ -1,17 +1,21 @@
-import { Platform } from 'react-native';
+import { Platform } from "react-native";
 
-import type { Coordinate } from '../types/building';
-import type { WalkingRoute } from '../types/route';
+import type { Coordinate } from "../types/building";
+import type {
+  RouteManeuver,
+  WalkingRoute,
+} from "../types/route";
 
 const API_BASE_URL =
-  Platform.OS === 'android'
-    ? 'http://10.0.2.2:8080'
-    : 'http://localhost:8080';
+  Platform.OS === "android"
+    ? "http://10.0.2.2:8080"
+    : "http://localhost:8080";
 
 interface WalkingRouteApiResponse {
   coordinates: number[][];
   distanceMeters: number;
   durationSeconds: number;
+  maneuvers?: RouteManeuver[];
 }
 
 export async function fetchWalkingRoute(
@@ -21,52 +25,80 @@ export async function fetchWalkingRoute(
   const [startLongitude, startLatitude] =
     startCoordinate;
 
-  const [endLongitude, endLatitude] =
-    endCoordinate;
+  const [endLongitude, endLatitude] = endCoordinate;
 
-  const url =
-    `${API_BASE_URL}/api/routes/walking` +
-    `?startLatitude=${startLatitude}` +
-    `&startLongitude=${startLongitude}` +
-    `&endLatitude=${endLatitude}` +
-    `&endLongitude=${endLongitude}`;
+  const query = new URLSearchParams({
+    startLatitude: String(startLatitude),
+    startLongitude: String(startLongitude),
+    endLatitude: String(endLatitude),
+    endLongitude: String(endLongitude),
+  });
 
-  const response = await fetch(url);
+  const response = await fetch(
+    `${API_BASE_URL}/api/routes/walking?${query.toString()}`
+  );
 
   if (!response.ok) {
     throw new Error(
-      `Unable to calculate walking route. Status: ${response.status}`
+      `Walking route request failed with status ${response.status}.`
     );
   }
 
-  const data: WalkingRouteApiResponse =
-    await response.json();
+  const route =
+    (await response.json()) as WalkingRouteApiResponse;
+
+  if (
+    !Array.isArray(route.coordinates) ||
+    route.coordinates.length < 2 ||
+    !Number.isFinite(route.distanceMeters) ||
+    !Number.isFinite(route.durationSeconds)
+  ) {
+    throw new Error(
+      "The backend returned an invalid walking route."
+    );
+  }
 
   const coordinates: Coordinate[] =
-    data.coordinates.map((coordinate) => {
-      if (coordinate.length < 2) {
+    route.coordinates.map((coordinate) => {
+      if (
+        !Array.isArray(coordinate) ||
+        coordinate.length < 2 ||
+        !Number.isFinite(coordinate[0]) ||
+        !Number.isFinite(coordinate[1])
+      ) {
         throw new Error(
-          'The routing API returned an invalid coordinate.'
+          "The route contains an invalid coordinate."
         );
       }
 
-      return [
-        coordinate[0],
-        coordinate[1],
-      ];
+      return [coordinate[0], coordinate[1]];
     });
 
-  if (coordinates.length === 0) {
-    throw new Error(
-      'The routing API returned an empty route.'
-    );
-  }
+  const maneuvers = Array.isArray(route.maneuvers)
+    ? route.maneuvers.filter(isValidManeuver)
+    : [];
 
   return {
     coordinates,
-    distanceMeters: data.distanceMeters,
-    durationSeconds: data.durationSeconds,
+    distanceMeters: route.distanceMeters,
+    durationSeconds: route.durationSeconds,
+    maneuvers,
   };
+}
+
+function isValidManeuver(
+  maneuver: RouteManeuver
+): boolean {
+  return (
+    maneuver !== null &&
+    typeof maneuver === "object" &&
+    Number.isFinite(maneuver.type) &&
+    typeof maneuver.instruction === "string" &&
+    Number.isFinite(maneuver.distanceMeters) &&
+    Number.isFinite(maneuver.durationSeconds) &&
+    Number.isFinite(maneuver.beginShapeIndex) &&
+    Number.isFinite(maneuver.endShapeIndex)
+  );
 }
 
 export function formatWalkingDistance(
@@ -82,17 +114,17 @@ export function formatWalkingDistance(
 export function formatWalkingDuration(
   durationSeconds: number
 ): string {
-  const totalMinutes = Math.max(
+  const minutes = Math.max(
     1,
-    Math.ceil(durationSeconds / 60)
+    Math.round(durationSeconds / 60)
   );
 
-  if (totalMinutes < 60) {
-    return `${totalMinutes} min`;
+  if (minutes < 60) {
+    return `${minutes} min`;
   }
 
-  const hours = Math.floor(totalMinutes / 60);
-  const remainingMinutes = totalMinutes % 60;
+  const hours = Math.floor(minutes / 60);
+  const remainingMinutes = minutes % 60;
 
   if (remainingMinutes === 0) {
     return `${hours} hr`;

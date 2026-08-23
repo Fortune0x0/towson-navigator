@@ -17,7 +17,9 @@ import {
 import {
   ActivityIndicator,
   Alert,
+  Modal,
   Pressable,
+  ScrollView,
   StyleSheet,
   Text,
   TextInput,
@@ -68,6 +70,8 @@ export default function HomeScreen() {
 
   const [isLocating, setIsLocating] = useState(false);
   const [isRouting, setIsRouting] = useState(false);
+  const [showDirections, setShowDirections] =
+    useState(false);
 
   const [isLoadingBuildings, setIsLoadingBuildings] =
     useState(true);
@@ -146,6 +150,7 @@ export default function HomeScreen() {
   function selectBuilding(building: Building) {
     setWalkingRoute(null);
     setRouteDestination(null);
+    setShowDirections(false);
     setSelectedBuilding(building);
     setSearchQuery("");
 
@@ -306,6 +311,7 @@ export default function HomeScreen() {
 
       setWalkingRoute(route);
       setRouteDestination(destination);
+      setShowDirections(false);
       setSelectedBuilding(null);
       setSearchQuery("");
 
@@ -328,6 +334,7 @@ export default function HomeScreen() {
   function cancelWalkingRoute() {
     setWalkingRoute(null);
     setRouteDestination(null);
+    setShowDirections(false);
 
     if (userCoordinate) {
       cameraRef.current?.easeTo({
@@ -336,6 +343,42 @@ export default function HomeScreen() {
         duration: 700,
       });
     }
+  }
+
+  function getManeuverSymbol(type: number) {
+    if ([2, 9, 21].includes(type)) {
+      return "↗";
+    }
+
+    if ([3, 16, 22].includes(type)) {
+      return "↖";
+    }
+
+    if ([10, 11, 18].includes(type)) {
+      return "→";
+    }
+
+    if ([14, 15, 19].includes(type)) {
+      return "←";
+    }
+
+    if ([12, 13].includes(type)) {
+      return "↶";
+    }
+
+    if ([4, 5, 6].includes(type)) {
+      return "●";
+    }
+
+    if (type === 40) {
+      return "⇵";
+    }
+
+    if (type === 41) {
+      return "↕";
+    }
+
+    return "↑";
   }
 
   return (
@@ -732,6 +775,20 @@ export default function HomeScreen() {
           </Text>
 
           <Pressable
+            accessibilityLabel="View turn-by-turn directions"
+            onPress={() => setShowDirections(true)}
+            style={({ pressed }) => [
+              styles.viewDirectionsButton,
+              pressed &&
+                styles.pressedViewDirectionsButton,
+            ]}
+          >
+            <Text style={styles.viewDirectionsText}>
+              View directions
+            </Text>
+          </Pressable>
+
+          <Pressable
             accessibilityLabel="End walking route"
             onPress={cancelWalkingRoute}
             style={({ pressed }) => [
@@ -745,6 +802,125 @@ export default function HomeScreen() {
           </Pressable>
         </View>
       )}
+
+      <Modal
+        animationType="slide"
+        onRequestClose={() => setShowDirections(false)}
+        transparent
+        visible={
+          showDirections &&
+          walkingRoute !== null &&
+          routeDestination !== null
+        }
+      >
+        <View style={styles.directionsBackdrop}>
+          <Pressable
+            accessibilityLabel="Close turn-by-turn directions"
+            onPress={() => setShowDirections(false)}
+            style={styles.directionsBackdropPressable}
+          />
+
+          <SafeAreaView style={styles.directionsSheet}>
+            <View style={styles.cardHandle} />
+
+            <View style={styles.directionsHeader}>
+              <View style={styles.headingContainer}>
+                <Text style={styles.routeEyebrow}>
+                  TURN-BY-TURN
+                </Text>
+
+                <Text style={styles.directionsTitle}>
+                  {routeDestination?.name}
+                </Text>
+
+                {walkingRoute && (
+                  <Text style={styles.directionsSummary}>
+                    {formatWalkingDuration(
+                      walkingRoute.durationSeconds
+                    )}
+                    {" • "}
+                    {formatWalkingDistance(
+                      walkingRoute.distanceMeters
+                    )}
+                  </Text>
+                )}
+              </View>
+
+              <Pressable
+                accessibilityLabel="Close directions"
+                onPress={() => setShowDirections(false)}
+                style={styles.closeButton}
+              >
+                <Text style={styles.closeText}>×</Text>
+              </Pressable>
+            </View>
+
+            <ScrollView
+              contentContainerStyle={
+                styles.directionsListContent
+              }
+              showsVerticalScrollIndicator={false}
+              style={styles.directionsList}
+            >
+              {walkingRoute?.maneuvers.map(
+                (maneuver, index) => (
+                  <View
+                    key={`${maneuver.beginShapeIndex}-${index}`}
+                    style={styles.directionRow}
+                  >
+                    <View style={styles.directionTimeline}>
+                      <View style={styles.directionIcon}>
+                        <Text style={styles.directionIconText}>
+                          {getManeuverSymbol(maneuver.type)}
+                        </Text>
+                      </View>
+
+                      {index <
+                        walkingRoute.maneuvers.length - 1 && (
+                        <View
+                          style={styles.directionConnector}
+                        />
+                      )}
+                    </View>
+
+                    <View style={styles.directionInformation}>
+                      <Text style={styles.directionInstruction}>
+                        {maneuver.instruction}
+                      </Text>
+
+                      <Text style={styles.directionDistance}>
+                        {formatWalkingDistance(
+                          maneuver.distanceMeters
+                        )}
+                      </Text>
+                    </View>
+                  </View>
+                )
+              )}
+
+              {walkingRoute?.maneuvers.length === 0 && (
+                <Text style={styles.noDirectionsText}>
+                  No turn-by-turn instructions were returned
+                  for this route.
+                </Text>
+              )}
+            </ScrollView>
+
+            <Pressable
+              accessibilityLabel="Close directions and return to map"
+              onPress={() => setShowDirections(false)}
+              style={({ pressed }) => [
+                styles.returnToMapButton,
+                pressed && styles.pressedNavigateButton,
+              ]}
+            >
+              <Text style={styles.returnToMapText}>
+                Return to map
+              </Text>
+            </Pressable>
+          </SafeAreaView>
+        </View>
+      </Modal>
     </View>
   );
 }
@@ -1233,6 +1409,25 @@ const styles = StyleSheet.create({
     lineHeight: 20,
   },
 
+  viewDirectionsButton: {
+    height: 50,
+    alignItems: "center",
+    justifyContent: "center",
+    marginTop: 15,
+    borderRadius: 14,
+    backgroundColor: "#FFB81C",
+  },
+
+  pressedViewDirectionsButton: {
+    backgroundColor: "#E5A400",
+  },
+
+  viewDirectionsText: {
+    color: "#151F33",
+    fontSize: 15,
+    fontWeight: "800",
+  },
+
   endRouteButton: {
     height: 48,
     alignItems: "center",
@@ -1251,6 +1446,130 @@ const styles = StyleSheet.create({
   endRouteText: {
     color: "#151F33",
     fontSize: 15,
+    fontWeight: "800",
+  },
+
+  directionsBackdrop: {
+    flex: 1,
+    justifyContent: "flex-end",
+    backgroundColor: "rgba(21, 31, 51, 0.38)",
+  },
+
+  directionsBackdropPressable: {
+    flex: 1,
+  },
+
+  directionsSheet: {
+    height: "78%",
+    paddingHorizontal: 20,
+    paddingTop: 12,
+    paddingBottom: 14,
+    borderTopLeftRadius: 28,
+    borderTopRightRadius: 28,
+    backgroundColor: "#FFFFFF",
+  },
+
+  directionsHeader: {
+    flexDirection: "row",
+    alignItems: "flex-start",
+    paddingBottom: 14,
+    borderBottomWidth: 1,
+    borderBottomColor: "#E2E8F0",
+  },
+
+  directionsTitle: {
+    color: "#151F33",
+    fontSize: 22,
+    fontWeight: "800",
+  },
+
+  directionsSummary: {
+    marginTop: 5,
+    color: "#4A5568",
+    fontSize: 14,
+    fontWeight: "600",
+  },
+
+  directionsList: {
+    flex: 1,
+  },
+
+  directionsListContent: {
+    paddingTop: 8,
+    paddingBottom: 18,
+  },
+
+  directionRow: {
+    minHeight: 76,
+    flexDirection: "row",
+  },
+
+  directionTimeline: {
+    width: 50,
+    alignItems: "center",
+  },
+
+  directionIcon: {
+    width: 42,
+    height: 42,
+    alignItems: "center",
+    justifyContent: "center",
+    borderRadius: 21,
+    backgroundColor: "#EDF6FF",
+  },
+
+  directionIconText: {
+    color: "#1675CC",
+    fontSize: 24,
+    fontWeight: "900",
+  },
+
+  directionConnector: {
+    width: 3,
+    flex: 1,
+    backgroundColor: "#D7E9FA",
+  },
+
+  directionInformation: {
+    flex: 1,
+    paddingLeft: 12,
+    paddingRight: 5,
+    paddingBottom: 18,
+  },
+
+  directionInstruction: {
+    color: "#151F33",
+    fontSize: 15,
+    fontWeight: "700",
+    lineHeight: 21,
+  },
+
+  directionDistance: {
+    marginTop: 5,
+    color: "#718096",
+    fontSize: 13,
+    fontWeight: "600",
+  },
+
+  noDirectionsText: {
+    paddingVertical: 30,
+    color: "#718096",
+    fontSize: 14,
+    lineHeight: 21,
+    textAlign: "center",
+  },
+
+  returnToMapButton: {
+    height: 50,
+    alignItems: "center",
+    justifyContent: "center",
+    borderRadius: 15,
+    backgroundColor: "#FFB81C",
+  },
+
+  returnToMapText: {
+    color: "#151F33",
+    fontSize: 16,
     fontWeight: "800",
   },
 });
