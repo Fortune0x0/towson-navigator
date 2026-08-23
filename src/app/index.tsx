@@ -47,12 +47,25 @@ const TOWSON_CENTER: Coordinate = [
   39.3939,
 ];
 
+const ARRIVAL_DISTANCE_METERS = 15;
+const OFF_ROUTE_DISTANCE_METERS = 35;
+const REROUTE_COOLDOWN_MILLISECONDS = 15_000;
+
 export default function HomeScreen() {
   const cameraRef = useRef<CameraRef>(null);
   const locationSubscriptionRef =
     useRef<Location.LocationSubscription | null>(null);
   const headingSubscriptionRef =
     useRef<Location.LocationSubscription | null>(null);
+  const headingRef = useRef(0);
+  const currentCoordinateRef = useRef<Coordinate | null>(
+    null
+  );
+  const walkingRouteRef = useRef<WalkingRoute | null>(null);
+  const routeDestinationRef = useRef<Building | null>(null);
+  const isReroutingRef = useRef(false);
+  const lastRerouteTimeRef = useRef(0);
+  const hasArrivedRef = useRef(false);
 
   const [buildings, setBuildings] = useState<Building[]>(
     []
@@ -78,11 +91,11 @@ export default function HomeScreen() {
     useState(false);
   const [isGuidanceActive, setIsGuidanceActive] =
     useState(false);
-  const [userHeading, setUserHeading] = useState(0);
   const [activeManeuverIndex, setActiveManeuverIndex] =
     useState(0);
   const [distanceToManeuver, setDistanceToManeuver] =
     useState(0);
+  const [isRerouting, setIsRerouting] = useState(false);
 
   const [isLoadingBuildings, setIsLoadingBuildings] =
     useState(true);
@@ -120,6 +133,14 @@ export default function HomeScreen() {
       headingSubscriptionRef.current?.remove();
     };
   }, []);
+
+  useEffect(() => {
+    walkingRouteRef.current = walkingRoute;
+  }, [walkingRoute]);
+
+  useEffect(() => {
+    routeDestinationRef.current = routeDestination;
+  }, [routeDestination]);
 
   const filteredBuildings = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
@@ -376,6 +397,8 @@ export default function HomeScreen() {
     setIsGuidanceActive(false);
     setActiveManeuverIndex(0);
     setDistanceToManeuver(0);
+    setIsRerouting(false);
+    isReroutingRef.current = false;
   }
 
   function updateGuidanceProgress(
@@ -417,6 +440,93 @@ export default function HomeScreen() {
     );
   }
 
+  async function handleGuidanceLocation(
+    coordinate: Coordinate
+  ) {
+    setUserCoordinate(coordinate);
+    currentCoordinateRef.current = coordinate;
+
+    const route = walkingRouteRef.current;
+    const destination = routeDestinationRef.current;
+
+    if (!route || !destination) {
+      return;
+    }
+
+    const destinationDistance =
+      distanceBetweenCoordinates(
+        coordinate,
+        destination.coordinate
+      );
+
+    if (
+      destinationDistance <= ARRIVAL_DISTANCE_METERS &&
+      !hasArrivedRef.current
+    ) {
+      hasArrivedRef.current = true;
+      stopGuidance();
+
+      Alert.alert(
+        "You have arrived",
+        `You have reached ${destination.name}.`
+      );
+      return;
+    }
+
+    updateGuidanceProgress(coordinate, route);
+
+    cameraRef.current?.easeTo({
+      center: coordinate,
+      zoom: 18,
+      bearing: headingRef.current,
+      duration: 850,
+    });
+
+    const closestRouteIndex = findClosestRouteIndex(
+      coordinate,
+      route.coordinates
+    );
+    const distanceFromRoute = distanceBetweenCoordinates(
+      coordinate,
+      route.coordinates[closestRouteIndex]
+    );
+    const currentTime = Date.now();
+    const cooldownHasPassed =
+      currentTime - lastRerouteTimeRef.current >=
+      REROUTE_COOLDOWN_MILLISECONDS;
+
+    if (
+      distanceFromRoute <= OFF_ROUTE_DISTANCE_METERS ||
+      !cooldownHasPassed ||
+      isReroutingRef.current
+    ) {
+      return;
+    }
+
+    try {
+      isReroutingRef.current = true;
+      lastRerouteTimeRef.current = currentTime;
+      setIsRerouting(true);
+
+      const replacementRoute = await fetchWalkingRoute(
+        coordinate,
+        destination.coordinate
+      );
+
+      walkingRouteRef.current = replacementRoute;
+      setWalkingRoute(replacementRoute);
+      updateGuidanceProgress(
+        coordinate,
+        replacementRoute
+      );
+    } catch (error) {
+      console.error("Unable to recalculate route:", error);
+    } finally {
+      isReroutingRef.current = false;
+      setIsRerouting(false);
+    }
+  }
+
   async function startGuidance() {
     if (!walkingRoute || !routeDestination) {
       return;
@@ -445,6 +555,8 @@ export default function HomeScreen() {
       }
 
       setUserCoordinate(initialCoordinate);
+      currentCoordinateRef.current = initialCoordinate;
+      hasArrivedRef.current = false;
       updateGuidanceProgress(
         initialCoordinate,
         walkingRoute
@@ -465,7 +577,16 @@ export default function HomeScreen() {
               ? heading.trueHeading
               : heading.magHeading;
 
-          setUserHeading(nextHeading);
+          headingRef.current = nextHeading;
+
+          if (currentCoordinateRef.current) {
+            cameraRef.current?.easeTo({
+              center: currentCoordinateRef.current,
+              zoom: 18,
+              bearing: nextHeading,
+              duration: 300,
+            });
+          }
         });
 
       locationSubscriptionRef.current =
@@ -481,17 +602,7 @@ export default function HomeScreen() {
               location.coords.latitude,
             ];
 
-            setUserCoordinate(coordinate);
-            updateGuidanceProgress(
-              coordinate,
-              walkingRoute
-            );
-
-            cameraRef.current?.easeTo({
-              center: coordinate,
-              zoom: 18,
-              duration: 850,
-            });
+            void handleGuidanceLocation(coordinate);
           }
         );
     } catch (error) {
@@ -627,21 +738,23 @@ export default function HomeScreen() {
 
         {userCoordinate && (
           <ViewAnnotation
-            id="current-user-location"
+            id={
+              isGuidanceActive
+                ? "guidance-user-location"
+                : "current-user-location"
+            }
+            key={
+              isGuidanceActive
+                ? "guidance-user-location"
+                : "current-user-location"
+            }
             lngLat={userCoordinate}
             anchor="center"
           >
             {isGuidanceActive ? (
               <View style={styles.guidanceArrowOuter}>
                 <Text
-                  style={[
-                    styles.guidanceArrow,
-                    {
-                      transform: [
-                        { rotate: `${userHeading}deg` },
-                      ],
-                    },
-                  ]}
+                  style={styles.guidanceArrow}
                 >
                   ▲
                 </Text>
@@ -669,16 +782,20 @@ export default function HomeScreen() {
 
             <View style={styles.guidanceBannerInformation}>
               <Text style={styles.guidanceDistance}>
-                {formatWalkingDistance(
-                  distanceToManeuver
-                )}
+                {isRerouting
+                  ? "RECALCULATING"
+                  : formatWalkingDistance(
+                      distanceToManeuver
+                    )}
               </Text>
 
               <Text
                 numberOfLines={2}
                 style={styles.guidanceInstruction}
               >
-                {activeManeuver.instruction}
+                {isRerouting
+                  ? "Finding a new walking route…"
+                  : activeManeuver.instruction}
               </Text>
             </View>
           </View>
